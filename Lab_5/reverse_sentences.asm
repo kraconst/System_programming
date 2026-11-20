@@ -54,6 +54,8 @@ section '.text' executable
 
     cmp bl, '.'
     je .punctuation
+    cmp bl, ','
+    je .punctuation
     cmp bl, '!'
     je .punctuation
     cmp bl, '?'
@@ -66,6 +68,8 @@ section '.text' executable
 
     mov bl, byte [buffer+r13]
     cmp bl, '.'
+    je .consume
+    cmp bl, ','
     je .consume
     cmp bl, '!'
     je .consume
