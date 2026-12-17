@@ -11,31 +11,16 @@ section '.data' writable
     msg_o_joined db "Игрок O подключился, партия началась", 0xa, 0 ; второй клиент пары
     msg_game_over db "Партия завершена", 0xa, 0 ; печатает дочерний процесс перед выходом
 
-    msg_you_x db "Соперник найден! Вы играете за X.", 0xa, 0 ; знак первого игрока
-    msg_you_o db "Соперник найден! Вы играете за O.", 0xa, 0 ; знак второго игрока
-    msg_turn db "Ваш ход, введите номер свободной клетки (1-9): ", 0 ; без '\n' - ввод в той же строке
-    msg_wait db "Ход соперника, ожидайте...", 0xa, 0 ; игроку, который не ходит
-    msg_bad db "Неверный ход! Введите номер свободной клетки (1-9): ", 0 ; не цифра 1-9 или клетка занята
-    msg_win db "Вы победили!", 0xa, 0
-    msg_lose db "Вы проиграли.", 0xa, 0
-    msg_draw db "Ничья.", 0xa, 0
-    msg_left db "Соперник отключился, партия окончена.", 0xa, 0 ; соединение с другим игроком разорвано
-
     board db "123456789" ; клетки поля: свободная хранит свой номер, занятая - знак X или O
     lines db 0,1,2, 3,4,5, 6,7,8, 0,3,6, 1,4,7, 2,5,8, 0,4,8, 2,4,6 ; 8 выигрышных троек: строки, столбцы, диагонали
-    sep_col db "|", 0 ; разделитель клеток в строке
-    sep_row db 0xa, "---+---+---", 0xa, 0 ; разделитель строк поля
-    sep_end db 0xa, 0xa, 0 ; после последней клетки - пустая строка
-    after_cell dq sep_col, sep_col, sep_row, sep_col, sep_col, sep_row, sep_col, sep_col, sep_end ; что печатать после i-й клетки
-
     server_addr sockaddr_in 0 ; INADDR_ANY - принимаем подключения на всех сетевых интерфейсах
     addrlen = $ - server_addr ; длина структуры адреса (16 байт)
 
     sigchld_act dq 0, 2, 0, 0 ; sigaction ядра: обработчик SIG_DFL, флаги SA_NOCLDWAIT, restorer, маска
+    sigpipe_act dq 1, 0, 0, 0 ; обработчик SIG_IGN - сигнал игнорируется
 
 section '.bss' writable
-    packet rb MSG_SIZE ; пакет клиенту: байт команды + текст
-    text rb MSG_SIZE ; текст поля вместе с сообщением под ним
+    packet rb MSG_SIZE ; пакет клиенту: команда и 9 клеток
     move rb MSG_SIZE ; пакет от клиента со строкой хода
 
 section '.text' executable
@@ -45,6 +30,11 @@ section '.text' executable
         xor rdx, rdx ; старое действие не нужно - NULL
         mov r10, 8 ; размер маски сигналов в байтах (4-й аргумент syscall идёт в r10)
         mov rax, 13 ; sys_rt_sigaction
+        syscall
+
+        mov rdi, 13 ; SIGPIPE - сигнал о записи в соединение, которое закрыл клиент
+        mov rsi, sigpipe_act ; SIG_IGN: партия не оборвётся, write просто вернёт ошибку
+        mov rax, 13 ; sys_rt_sigaction, rdx и r10 остались от прошлого вызова
         syscall
 
         mov rdi, 2 ; AF_INET - IPv4
@@ -123,25 +113,22 @@ game:
     mov rax, 3 ; sys_close
     syscall
 
-    mov rdi, r12 ; игроку X
-    mov al, MSG_TEXT ; только вывести текст
-    mov rsi, msg_you_x
-    call send_text ; сообщаем игрокам их знаки
-    mov rdi, r13 ; игроку O, al не изменился
-    mov rsi, msg_you_o
-    call send_text
+    mov rdi, r12 ; первому игроку
+    mov al, MSG_X ; он играет за X
+    call send_board ; сообщаем игрокам их знаки
+    mov rdi, r13 ; второму игроку
+    mov al, MSG_O
+    call send_board
 
     mov bl, 'X' ; первым ходит X
     xor r15, r15 ; ходов ещё не было
 
     .turn:
         mov rdi, r13 ; сопернику
-        mov al, MSG_TEXT
-        mov rsi, msg_wait
+        mov al, MSG_WAIT
         call send_board ; поле и просьба подождать
         mov rdi, r12 ; ходящему
         mov al, MSG_TURN ; клиент должен прислать ход
-        mov rsi, msg_turn
         call send_board ; поле и запрос хода
 
     .read_move:
@@ -176,35 +163,31 @@ game:
 
     .bad_move:
         mov rdi, r12
-        mov al, MSG_TURN ; снова ждём ход
-        mov rsi, msg_bad
-        call send_text ; просим повторить ход, поле не изменилось
+        mov al, MSG_BAD ; клиент снова запросит ввод
+        call send_board ; поле не изменилось, клиент его не перерисовывает
         jmp .read_move
 
     .win:
         mov rdi, r12 ; последним ходил победитель
-        mov al, MSG_END ; клиенты завершатся после вывода
-        mov rsi, msg_win
+        mov al, MSG_WIN ; клиенты завершатся после вывода
         call send_board
         mov rdi, r13 ; проигравший
-        mov rsi, msg_lose
+        mov al, MSG_LOSE
         call send_board
         jmp .finish
 
     .draw:
         mov rdi, r12
-        mov al, MSG_END
-        mov rsi, msg_draw
+        mov al, MSG_DRAW
         call send_board
-        mov rdi, r13 ; al и rsi функция не меняет - то же сообщение второму игроку
+        mov rdi, r13 ; al функция не меняет - та же команда второму игроку
         call send_board
         jmp .finish
 
     .left:
         mov rdi, r13 ; оставшемуся игроку
-        mov al, MSG_END
-        mov rsi, msg_left
-        call send_text
+        mov al, MSG_LEFT
+        call send_board
 
     .finish: ; клиенты закрывают соединение первыми - TIME_WAIT остаётся у них, и порт сервера сразу свободен
         mov rdi, r12
@@ -216,58 +199,25 @@ game:
         call print_str
         call exit ; сокеты игроков закроет ядро
 
-; Функция отправки игроку сообщения
-; Вход: rdi - дескриптор сокета игрока, al - команда клиенту, rsi - текст сообщения
-send_text:
-    push rsi
-    push rdi
-    mov [packet], al ; первый байт пакета - команда клиенту
-    mov rdi, packet + 1 ; за ним - текст для вывода
-    call copy_str ; копируем сообщение вместе с завершающим нулём
-    pop rdi ; сокет игрока
-    mov rsi, packet
-    call send_msg ; отправляем пакет фиксированной длины
-    pop rsi
-    ret
-
-; Функция отправки игроку поля и сообщения под ним
-; Вход: те же, что у send_text
+; Функция отправки игроку команды и поля (9 клеток без разделителей и нуля)
+; Вход: rdi - дескриптор сокета игрока, al - команда клиенту
 send_board:
     push rsi
-    push rdi
-    mov rdi, text ; собираем текст: поле + сообщение
-    call append_board ; рисуем поле, rdi - на завершающем нуле
-    call copy_str ; дописываем сообщение
-    pop rdi
-    mov rsi, text ; отправляем собранный текст
-    call send_text
-    pop rsi
-    ret
-
-; Функция дописывания поля в виде текста
-; Вход: rdi - куда писать
-; Выход: rdi указывает на завершающий ноль (как после copy_str)
-append_board:
-    push rax
     push rcx
-    push rsi
-    mov byte [rdi], 0xa ; пустая строка отделяет новое поле от прошлого вывода
-    inc rdi
+    push rdx
+    mov [packet], al ; первый байт пакета - команда клиенту
     xor rcx, rcx ; rcx = номер клетки
-    .cell:
-        mov byte [rdi], ' ' ; клетка выводится как " X "
-        mov al, [board + rcx] ; знак игрока или номер свободной клетки
-        mov [rdi + 1], al
-        mov byte [rdi + 2], ' '
-        add rdi, 3
-        mov rsi, [after_cell + rcx*8] ; разделитель после этой клетки
-        call copy_str ; rdi - на конце текста
+    .copy:
+        mov dl, [board + rcx] ; очередная клетка (в al лежит команда, его не трогаем)
+        mov [packet + 1 + rcx], dl ; клетки идут сразу за командой
         inc rcx
-        cmp rcx, 9 ; все 9 клеток
-        jb .cell
-    pop rsi
+        cmp rcx, BOARD_SIZE ; все 9 клеток
+        jb .copy
+    mov rsi, packet
+    call send_msg ; отправляем пакет фиксированной длины, сокет уже в rdi
+    pop rdx
     pop rcx
-    pop rax
+    pop rsi
     ret
 
 ; Функция проверки победы

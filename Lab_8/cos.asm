@@ -39,19 +39,19 @@ section '.text' executable
     .x_loop:
         mov rax, [xs + r12*8] ; копируем x побитово через rax
         mov [x], rax
-        fld1
-        fstp [eps] ; eps = 1, перед первой строкой станет 1e-1
+        fld1 ; st0 = 1
+        fstp [eps] ; eps = 1, стек снова пуст; перед первой строкой eps станет 1e-1
         mov r13, 1 ; r13 = k - показатель точности 10^-k
 
     .eps_loop:
-        fld [eps]
-        fidiv [ten]
-        fstp [eps] ; eps = 10^-k
+        fld [eps] ; st0 = eps - предыдущая точность
+        fidiv [ten] ; st0 = eps / 10 - следующая точность
+        fstp [eps] ; eps = 10^-k, стек снова пуст
         call cos_prod ; rax = количество множителей, [prod] и [cosx] заполнены
         mov r14, rax ; append_num печатает rax - сохраняем количество множителей
 
         mov rdi, line ; собираем строку таблицы в буфере
-        fld [x]
+        fld [x] ; st0 = x - число для append_float, она вытолкнет его из стека
         mov rbx, 100 ; x - с 2 знаками после точки
         call append_float
         mov rsi, sep_eps
@@ -60,12 +60,12 @@ section '.text' executable
         call append_num ; показатель k
         mov rsi, sep_cos
         call copy_str
-        fld [cosx]
+        fld [cosx] ; st0 = cos(x) - эталон, его тоже вытолкнет append_float
         mov rbx, DIGITS
         call append_float
         mov rsi, sep
         call copy_str
-        fld [prod]
+        fld [prod] ; st0 = произведение, достигшее точности
         call append_float ; rbx = DIGITS не изменился
         mov rsi, sep
         call copy_str
@@ -92,7 +92,7 @@ section '.text' executable
 ; Множители берутся по одному, пока |произведение - cos(x)| >= eps
 cos_prod:
     push rbx
-    fld [x]
+    fld [x] ; st0 = x
     fcos ; st0 = c = cos(x) - эталон для оценки погрешности
     fld [x] ; st0 = x, st1 = c
     fadd st0, st0 ; st0 = 2x
@@ -107,19 +107,19 @@ cos_prod:
         add [odd], 2 ; 2k-1 для очередного множителя
         fld1 ; st0 = 1, st1 = P, st2 = a, st3 = c
         fld st2 ; st0 = a, st1 = 1, st2 = P, st3 = a, st4 = c
-        fidiv [odd]
-        fidiv [odd] ; st0 = a/(2k-1)^2 - делим дважды, т.к. FIDIV берёт только целое из памяти
+        fidiv [odd] ; st0 = a/(2k-1), остальные регистры не меняются
+        fidiv [odd] ; st0 = a/(2k-1)^2 - делим дважды: квадрат не поместился бы в 32-битное целое для FIDIV
         fsubp st1, st0 ; st0 = 1 - a/(2k-1)^2 - k-й множитель, st1 = P
         fmulp st1, st0 ; st0 = P - новое произведение, st1 = a, st2 = c
         fld st0 ; копия P: st0 = P, st1 = P, st2 = a, st3 = c
-        fsub st0, st3 ; st0 = P - cos(x)
-        fabs ; погрешность |P - cos(x)|
-        fstp [diff] ; в стеке снова P, a, c
+        fsub st0, st3 ; st0 = P - cos(x), st1 = P, st2 = a, st3 = c
+        fabs ; st0 = |P - cos(x)| - погрешность
+        fstp [diff] ; выгружаем погрешность и выталкиваем: st0 = P, st1 = a, st2 = c
         mov rbx, [diff] ; биты double: знак 0, затем порядок и мантисса,
         cmp rbx, [eps] ; поэтому неотрицательные double сравниваются как беззнаковые целые
         jae .next ; точность не достигнута - берём следующий множитель
     fstp [prod] ; произведение с нужной точностью, st0 = a, st1 = c
-    fstp st0 ; выталкиваем a
+    fstp st0 ; выталкиваем a: st0 = c
     fstp [cosx] ; выталкиваем c - стек FPU снова пуст
     pop rbx
     ret
@@ -135,7 +135,7 @@ append_float:
     mov [tmp], rbx
     fild [tmp] ; st0 = 10^d, st1 = число
     fmulp st1, st0 ; st0 = число * 10^d
-    fistp [tmp] ; округляем до ближайшего целого и выталкиваем
+    fistp [tmp] ; округляем st0 до ближайшего целого, сохраняем в tmp и выталкиваем
     mov rax, [tmp]
     mov byte [rdi], ' ' ; знак положительного числа
     cmp rax, 0
